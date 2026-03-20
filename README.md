@@ -1802,11 +1802,23 @@ In addition to running on PCs to operate AI avatars on these platforms, you can 
 
 ### 🐈 VRChat
 
-* __2 Virtual audio devices (e.g. VB-CABLE) are required.__
+AIAvatarKit supports two distinct VRChat deployment patterns:
+
+- **Legacy / alternate mode**: Run AIAvatar as a separate VRChat client/avatar with its own audio loopback and its own VRChat account.
+- **Master-attached companion mode**: Attach AIAvatar to the master's VRChat client. AI speech goes through the master's microphone route, while visual control is driven only by Avatar OSC.
+
+Choose the mode that matches your operational style. The rest of this section separates the requirements for each mode explicitly.
+
+
+#### Legacy / alternate mode
+
+This is the original AIAvatarKit VRChat setup.
+
+* __2 virtual audio devices (e.g. VB-CABLE) are required.__
 * __Multiple VRChat accounts are required to chat with your AIAvatar.__
+* __Use this mode when the AI should log in as its own VRChat avatar/account.__
 
-
-#### Get started
+##### Get started
 
 First, run the commands below in python interpreter to check the audio devices.
 
@@ -1827,8 +1839,8 @@ $ python
 
 In this example,
 
-- To use `VB-Cable-A` for microphone for VRChat, index for `output_device` is `13` (CABLE-A Input).
-- To use `VB-Cable-B` for speaker for VRChat, index for `input_device` is `6` (CABLE-B Output). Don't forget to set `VB-Cable-B Input` as the default output device of Windows OS.
+- To use `VB-Cable-A` as the AIAvatar microphone input for VRChat, set `output_device_index=13` (`CABLE-A Input`).
+- To monitor VRChat audio via `VB-Cable-B`, set `input_device_index=6` (`CABLE-B Output`). Don't forget to set `VB-Cable-B Input` as the default output device of Windows OS.
 
 Then edit `run.py` like below.
 
@@ -1836,91 +1848,167 @@ Then edit `run.py` like below.
 # Create AIAvatar
 aiavatar_app = AIAvatar(
     openai_api_key=OPENAI_API_KEY,
-    input_device=6,     # Listen sound from VRChat
-    output_device=13,   # Speak to VRChat microphone
+    input_device_index=6,     # Listen to sound from the AIAvatar VRChat client
+    output_device_index=13,   # Speak to that VRChat client's microphone
 )
 ```
 
 Run it.
 
 ```bash
-$ run.py
+$ python run.py
 ```
 
-Launch VRChat as desktop mode on the machine that runs `run.py` and log in with the account for AIAvatar. Then set `VB-Cable-A` to microphone in VRChat setting window.
+Launch VRChat as desktop mode on the machine that runs `run.py` and log in with the account for AIAvatar. Then set `VB-Cable-A` to microphone in the VRChat setting window.
 
-That's all! Let's chat with the AIAvatar. Log in to VRChat on another machine (or Quest) and go to the world the AIAvatar is in.
-
-
-#### Face Expression
-
-AIAvatarKit controls the face expression by [Avatar OSC](https://docs.vrchat.com/docs/osc-avatar-parameters).
-
-LLM(ChatGPT/Claude/Gemini)  
-↓ *response with face tag* `[face:joy]Hello!`  
-AIAvatarKit(VRCFaceExpressionController)  
-↓ *osc* `FaceOSC=1`  
-VRChat(FX AnimatorController)  
-↓  
-😆
-
-So at first, setup your avatar the following steps:
-
-1. Add avatar parameter `FaceOSC` (type: int, default value: 0, saved: false, synced: true).
-1. Add `FaceOSC` parameter to the FX animator controller.
-1. Add layer and put states and transitions for face expression to the FX animator controller.
-1. (option) If you use the avatar that is already used in VRChat, add input parameter configuration to avatar json.
+That's all. Log in to VRChat on another machine (or Quest) with the master's account and go to the world where the AIAvatar is in.
 
 
-Next, use `VRChatFaceController`.
+#### Master-attached companion mode
+
+Use this mode when the AI should act as a companion attached to the master's avatar, instead of operating as a separate VRChat account.
+
+* __A second VRChat account is not required just to host the AI.__
+* __The master's VRChat client remains the speaking avatar.__
+* __Audio output uses the master's microphone route.__
+* __Visual control uses Avatar OSC only.__
+
+##### Companion mode signal flow
+
+```text
+User / upstream trigger
+        |
+        v
+AIAvatarKit (LLM + TTS + control tags)
+        |
+        +--> TTS audio ------------------------------+
+        |                                            |
+        |                              virtual audio cable / microphone route
+        |                                            |
+        |                                            v
+        |                                 VRChat (master client microphone)
+        |                                            |
+        |                                            v
+        |                                 Master avatar voice / viseme output
+        |
+        +--> [face:...] / [animation:...] tags
+                     |
+                     v
+        VRChatFaceController / VRChatAnimationController
+                     |
+                     v
+             Avatar OSC integer parameters
+                     |
+                     v
+       Master avatar FX / Parameters expression control
+```
+
+In this topology, audio and appearance are intentionally separated:
+
+- **Voice**: AIAvatarKit should output synthesized speech into the same audio path that the master's VRChat microphone uses.
+- **Appearance**: facial expressions and gestures should be driven by OSC parameters only; there is no need for a separate AI VRChat client for visuals.
+- **Lip sync / visemes**: keep using the normal VRChat microphone-driven lip-sync path on the master avatar.
+
+##### Master avatar FX / Parameters requirements
+
+The requirements below are derived directly from `aiavatar/face/vrchat.py` and `aiavatar/animation/vrchat.py`.
+
+###### 1. Face parameter contract (`aiavatar/face/vrchat.py`)
+
+`VRChatFaceController` sends an integer value to the OSC address `/avatar/parameters/FaceOSC` by default.
+
+Prepare the following on the master avatar:
+
+1. Add avatar parameter `FaceOSC`.
+   - Type: `int`
+   - Default: `0`
+   - Saved: `false`
+   - Synced: `true`
+2. Expose the same parameter to the FX Animator Controller.
+3. Create an idle / neutral state for value `0`.
+4. Create expression states that react to the integer values you assign.
+5. Make sure the controller can return to neutral when AIAvatarKit resets the value back to `0`.
+
+Default expression mapping used by `VRChatFaceController`:
+
+| Tag name | OSC value |
+| --- | ---: |
+| `neutral` | `0` |
+| `joy` | `1` |
+| `angry` | `2` |
+| `sorrow` | `3` |
+| `fun` | `4` |
+| `surprise` | `5` |
+
+If you customize the `faces={...}` mapping in Python, the FX transitions on the avatar must match the same integer assignments.
+
+###### 2. Animation parameter contract (`aiavatar/animation/vrchat.py`)
+
+`VRChatAnimationController` sends an integer value to `/avatar/parameters/VRCEmote` by default.
+
+Prepare the following on the master avatar:
+
+1. Ensure the FX Animator Controller reads the same integer parameter used by the controller's `osc_address`.
+2. If you use the default `osc_address`, the avatar should react to `VRCEmote`.
+3. If you prefer a custom parameter name, change `osc_address` in Python and create a matching `int` parameter on the avatar.
+4. Provide an idle state for value `0` so the controller can reset cleanly after each timed animation.
+5. Provide animation states for every integer value you expose to the LLM.
+
+Default animation mapping used by `VRChatAnimationController`:
+
+| Tag name | OSC value |
+| --- | ---: |
+| `idling` | `0` |
+| `angry_hands_on_waist` | `1` |
+| `concern_right_hand_front` | `2` |
+| `waving_arm` | `3` |
+| `nodding_once` | `4` |
+
+As with faces, if you override `animations={...}`, keep the FX-side integer mapping synchronized with the Python configuration.
+
+###### 3. Recommended FX implementation rules
+
+At the specification level, the master avatar should satisfy all of the following:
+
+- The FX controller must have a stable neutral/idling state reachable when the parameter value is `0`.
+- Each expression or gesture state must be selectable from the integer value sent over Avatar OSC.
+- Reset behavior must be deterministic, because both controllers automatically return to their neutral/idling key after the specified duration.
+- The parameter names and integer values on the avatar must exactly match the Python-side controller configuration.
+- Companion mode does **not** require a separate visual transport beyond Avatar OSC.
+
+##### Minimal companion mode example
+
+A minimal sample is available at `examples/vrchat/companion_mode.py`.
+
+Typical setup:
+
+- Keep `input_device_index` on your normal microphone or whichever upstream audio source should trigger AIAvatarKit.
+- Route `output_device_index` to the virtual cable that VRChat uses as the master's microphone.
+- Attach both VRChat OSC controllers so the master's avatar reacts to `[face:...]` and `[animation:...]` tags.
 
 ```python
+from aiavatar import AIAvatar
 from aiavatar.face.vrchat import VRChatFaceController
+from aiavatar.animation.vrchat import VRChatAnimationController
 
-# Setup VRChatFaceContorller
-vrc_face_controller = VRChatFaceController(
-    faces={
-        "neutral": 0,   # always set `neutral: 0`
-
-        # key = the name that LLM can understand the expression
-        # value = FaceOSC value that is set to the transition on the FX animator controller
-        "joy": 1,
-        "angry": 2,
-        "sorrow": 3,
-        "fun": 4
-    }
-)
-```
-
-Lastly, add face expression section to the system prompt.
-
-```python
-# Make system prompt
 system_prompt = """
-# Face Expression
-
-* You have following expressions:
-
-- joy
-- angry
-- sorrow
-- fun
-
-* If you want to express a particular emotion, please insert it at the beginning of the sentence like [face:joy].
-
-Example
-[face:joy]Hey, you can see the ocean! [face:fun]Let's go swimming.
+# Avatar control
+- You can use face tags: joy, angry, sorrow, fun, surprise.
+- You can use animation tags: angry_hands_on_waist, concern_right_hand_front, waving_arm, nodding_once.
+- Insert tags like [face:joy] or [animation:waving_arm] when useful.
 """
 
-# Set them to AIAvatar
 aiavatar_app = AIAvatar(
     openai_api_key=OPENAI_API_KEY,
-    face_controller=vrc_face_controller,
-    system_prompt=system_prompt
+    input_device_index=-1,      # Your normal microphone / upstream input
+    output_device_index=13,     # Virtual cable feeding the master's VRChat mic
+    face_controller=VRChatFaceController(),
+    animation_controller=VRChatAnimationController(),
+    system_prompt=system_prompt,
 )
 ```
 
-You can test it not only through the voice conversation but also via the [REST API](#-restful-apis).
+You can test companion mode not only through voice conversation but also via the [REST API](#-restful-api-sse) or the admin control panel by sending text that contains `[face:...]` and `[animation:...]` tags.
 
 
 ### 🍓 Raspberry Pi
